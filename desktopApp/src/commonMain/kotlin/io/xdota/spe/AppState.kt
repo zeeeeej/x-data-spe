@@ -3,6 +3,8 @@ package io.xdota.spe
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 
+data class DeviceToRemove(val id: String, val name: String, val paired: Boolean)
+
 class AppState(val backend: TransferBackend, private val picker: FilePicker, private val scope: CoroutineScope) {
     var snapshot by mutableStateOf(Snapshot()); private set
     var error by mutableStateOf<String?>(null)
@@ -17,6 +19,11 @@ class AppState(val backend: TransferBackend, private val picker: FilePicker, pri
     var pairing by mutableStateOf<Pair<String, Identity>?>(null)
     var pairingBusy by mutableStateOf(false); private set
     var browsing by mutableStateOf(false); private set
+    var refreshingDevices by mutableStateOf(false); private set
+    var deviceToRemove by mutableStateOf<DeviceToRemove?>(null)
+    var removingDevice by mutableStateOf(false); private set
+    private var dismissedDevices = emptySet<String>()
+    private var snapshotRevision = 0
     private var navigation = 0
 
     fun action(block: suspend () -> Unit) = scope.launch {
@@ -27,9 +34,63 @@ class AppState(val backend: TransferBackend, private val picker: FilePicker, pri
     suspend fun initialize() {
         try { backend.start() } catch (e: Exception) { error = "启动服务失败：${e.message}" }
         while (currentCoroutineContext().isActive) {
-            try { snapshot = backend.snapshot() } catch (e: Exception) { error = e.message }
+            try { updateSnapshot() } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { error = e.message }
             delay(750)
         }
+    }
+
+    private suspend fun updateSnapshot() {
+        val revision = snapshotRevision
+        val next = backend.snapshot()
+        if (revision == snapshotRevision) {
+            // A new pairing makes a previously dismissed device visible again.
+            val trusted = next.peers.map { it.identity.id }.toSet()
+            snapshot = next.copy(devices = next.devices.filter { it.id !in dismissedDevices || it.id in trusted })
+        }
+    }
+
+    fun refreshDevices() = action {
+        if (refreshingDevices || removingDevice) return@action
+        refreshingDevices = true
+        error = null
+        try {
+            backend.refreshDiscovery()
+            snapshotRevision++
+            dismissedDevices = emptySet()
+            updateSnapshot()
+            notice = "已重新搜索局域网设备，列表会持续更新"
+        } finally { refreshingDevices = false }
+    }
+
+    fun removeDevice() = action {
+        val target = deviceToRemove ?: return@action
+        if (removingDevice || refreshingDevices) return@action
+        removingDevice = true
+        error = null
+        try {
+            // Also revoke trust and cancel outgoing transfers for this identity.
+            backend.unpair(target.id)
+            snapshotRevision++
+            dismissedDevices = dismissedDevices + target.id
+            snapshot = snapshot.copy(
+                devices = snapshot.devices.filterNot { it.id == target.id },
+                peers = snapshot.peers.filterNot { it.identity.id == target.id },
+                pending = snapshot.pending.filterNot { it.identity.id == target.id },
+            )
+            if (selectedPeer?.identity?.id == target.id) {
+                navigation++
+                selectedPeer = null; selectedShare = null; shares = emptyList()
+                entries = emptyList(); path = ""; selectedFiles = emptySet(); browsing = false
+            }
+            if (pairing?.second?.id == target.id) pairing = null
+            deviceToRemove = null
+            notice = "已删除 ${target.name}；刷新或重启后可重新发现在线设备"
+        } catch (e: Exception) {
+            // Close the confirmation so the normal error banner is visible.
+            deviceToRemove = null
+            throw e
+        } finally { removingDevice = false }
     }
 
     fun inspect(address: String) = action {

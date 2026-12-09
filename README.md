@@ -7,7 +7,8 @@
 
 ## 首期行为
 
-- 发现同网运行 X-Dota SPE 的设备，也可手动输入 `IP:端口`。
+- 发现同网运行 X-Dota SPE 的设备，支持“刷新发现”，也可手动输入 `IP:端口`。
+- 设备列表支持删除；已配对设备同时撤销本机信任并取消发往它的任务。在线设备在刷新或重启后可重新出现。
 - 首次两端核对完整 SHA-256 证书指纹，接收端批准后保存信任。后续使用证书固定与双向 TLS 1.3。
 - 共享目录默认只读；可逐项允许上传。没有默认共享目录。
 - 浏览共享目录及子目录，多选普通文件上传、下载；最多两个本地主动传输任务并发。
@@ -49,13 +50,13 @@ JAVA_HOME=/path/to/jdk17/Contents/Home bash scripts/package-macos.sh
 - CLI：`target/release/x-dota-spe`
 - Rust 动态库：`target/release/libx_dota_spe_ffi.dylib`
 - App：`desktopApp/build/compose/binaries/main/app/X-Dota SPE.app`
-- DMG：`desktopApp/build/compose/binaries/main/dmg/X-Dota SPE-1.0.2.dmg`
+- DMG：`desktopApp/build/compose/binaries/main/dmg/X-Dota SPE-1.0.3.dmg`
 
 Gradle 构建会先编译 Rust、运行 UniFFI 生成 Kotlin 绑定，然后把动态库放进 JNA 的 `darwin-aarch64` 资源目录。绑定文件不手工维护。App 包含 Java 运行时。首期打包配置未包含 Developer ID 签名和公证，不是商店发行包。
 
-Rust 工具链锁定为 1.88.0，Kotlin 为 2.2.21，Compose 为 1.8.2，Gradle 为 8.13，UniFFI 为 0.29.4。已保留真实解析生成的 `Cargo.lock`；Cargo 配置优先选择与当前 Rust 兼容的依赖版本。桌面安装包版本为 `1.0.2`，满足打包器对主版本大于零的要求；Rust crate 版本仍为 `0.1.0`。
+Rust 工具链锁定为 1.88.0，Kotlin 为 2.2.21，Compose 为 1.8.2，Gradle 为 8.13，UniFFI 为 0.29.4。已保留真实解析生成的 `Cargo.lock`；Cargo 配置优先选择与当前 Rust 兼容的依赖版本。桌面安装包版本为 `1.0.3`，统一由 `gradle.properties` 的 `xDotaAppVersion` 生成界面版本号和打包版本；Rust crate 版本仍为 `0.1.0`。
 
-若旧 App 正从构建目录运行，可以指定独立输出目录：`bash ./gradlew :desktopApp:packageDmg -PxDotaDistributionDir=compose/binaries/1.0.2`。此时产物在 `desktopApp/build/compose/binaries/1.0.2/main/` 下，避免覆盖运行中的旧 App。
+若旧 App 正从构建目录运行，可以指定独立输出目录：`bash ./gradlew :desktopApp:createDistributable -PxDotaDistributionDir=compose/binaries/1.0.3`。此时 App 在 `desktopApp/build/compose/binaries/1.0.3/main/app/` 下，避免覆盖运行中的旧 App。需要 DMG 时将任务改为 `:desktopApp:packageDmg`。
 
 ### Windows x64
 
@@ -69,7 +70,7 @@ Rust 工具链锁定为 1.88.0，Kotlin 为 2.2.21，Compose 为 1.8.2，Gradle 
 
 也可使用 `-JavaHome`、`-MingwBin` 和 `-WixBin` 指定已有工具路径。脚本优先使用项目 `.tools` 内的 Rust 或当前 `PATH` 中的 Cargo，复用本机 Gradle 8.13 或将校验过的 Gradle 下载到 `.tools`。脚本会运行 Rust 和桌面互通测试，再生成包含 Java 运行时与 Rust DLL 的按用户安装的 MSI。直接安装此包无需单独安装 Java、Rust 或 WiX。
 
-- MSI 安装包位于 `desktopApp/build/compose/binaries/main/msi/X-Dota SPE-1.0.2.msi`。
+- MSI 安装包位于 `desktopApp/build/compose/binaries/main/msi/X-Dota SPE-1.0.3.msi`。
 - 独立程序位于 `desktopApp/build/compose/binaries/main/app/X-Dota SPE/X-Dota SPE.exe`。
 - CLI 位于 `target/release/x-dota-spe.exe`。
 
@@ -137,6 +138,8 @@ x-dota-spe unpair <B-id>
 2. 从设备列表选择另一台电脑，核对指纹并在两端确认。
 3. 选择共享目录。点击文件夹进入，多选文件后下载，或选择本机文件上传。
 4. 在底部查看传输任务、取消或从头重试。完成上传后可点击“刷新”更新目录。
+
+设备区的“刷新发现”会重新搜索局域网，保留本机接收服务和端口。每个设备旁的“删除”会先显示确认；已配对设备删除后，需要重新配对才能再次连接。删除不影响双方已保存的文件，在线设备在手动刷新或重启 App 后可能再次出现。侧栏底部和“本机共享与设置”均显示当前 App 版本。
 
 新目录默认只读。App 的单文件下载保存对话框允许选择新文件名；上传保留源文件名。同名上传失败时，可使用 CLI 的 `--as` 指定新名称。
 

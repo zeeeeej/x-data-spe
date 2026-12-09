@@ -93,7 +93,7 @@ impl Engine {
         let handle = server::start(self.store.clone(), bind).await?;
         let port = handle.port;
         *server = Some(handle);
-        self.restart_discovery(Some(port));
+        let _ = self.restart_discovery(Some(port));
         Ok(port)
     }
 
@@ -101,11 +101,25 @@ impl Engine {
         let needs_discovery = self.discovery.lock().unwrap().is_none();
         if needs_discovery {
             let port = self.server.lock().await.as_ref().map(|s| s.port);
-            self.restart_discovery(port);
+            let _ = self.restart_discovery(port);
         }
     }
 
-    fn restart_discovery(&self, port: Option<u16>) {
+    pub async fn refresh_discovery(&self) -> Result<()> {
+        // Keep the receiving service and its port alive while renewing mDNS.
+        let server = self.server.lock().await;
+        let mut discovery = self.discovery.lock().unwrap();
+        if let Some(service) = discovery.as_mut() {
+            let result = service.refresh();
+            *self.discovery_error.lock().unwrap() = result.as_ref().err().map(ToString::to_string);
+            result
+        } else {
+            drop(discovery);
+            self.restart_discovery(server.as_ref().map(|s| s.port))
+        }
+    }
+
+    fn restart_discovery(&self, port: Option<u16>) -> Result<()> {
         let mut discovery = self.discovery.lock().unwrap();
         *discovery = None;
         match Discovery::start(self.store.clone(), port) {
@@ -115,8 +129,10 @@ impl Engine {
             }
             Err(error) => {
                 *self.discovery_error.lock().unwrap() = Some(error.to_string());
+                return Err(error);
             }
         }
+        Ok(())
     }
 
     pub async fn stop(&self) {

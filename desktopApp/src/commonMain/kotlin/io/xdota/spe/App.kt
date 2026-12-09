@@ -56,6 +56,7 @@ fun XDotaApp(state: AppState) {
         }
         PairingDialog(state)
         PendingDialog(state)
+        RemoveDeviceDialog(state)
     }
 }
 
@@ -66,15 +67,23 @@ private fun Sidebar(state: AppState) {
         Text("X-DOTA", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 24.sp, letterSpacing = 3.sp)
         Text("SPE  /  局域网文件传输", color = Color(0xFF9DB3C4), fontSize = 12.sp)
         HorizontalDivider(color = Color(0xFF354957), modifier = Modifier.padding(vertical = 6.dp))
-        Text("设备", color = Color(0xFF9DB3C4), fontSize = 12.sp)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("设备", color = Color(0xFF9DB3C4), fontSize = 12.sp, modifier = Modifier.weight(1f))
+            TextButton(onClick = { state.refreshDevices() }, enabled = !state.refreshingDevices && !state.removingDevice,
+                colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF8FD9DF))) {
+                Text(if (state.refreshingDevices) "搜索中…" else "刷新发现", fontSize = 12.sp)
+            }
+        }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(state.snapshot.devices, key = { "discovered-${it.id}" }) { device ->
-                DeviceRow(device.name, "${device.platform} · ${if (device.online) "在线" else "离线"} · ${if (device.trusted) "已配对" else "未配对"}", state.selectedPeer?.identity?.id == device.id) {
+                DeviceRow(device.name, "${device.platform} · ${if (device.online) "在线" else "离线"} · ${if (device.trusted) "已配对" else "未配对"}", state.selectedPeer?.identity?.id == device.id,
+                    onDelete = { state.deviceToRemove = DeviceToRemove(device.id, device.name, device.trusted) }) {
                     state.selectDevice(device)
                 }
             }
             items(state.snapshot.peers.filter { p -> state.snapshot.devices.none { it.id == p.identity.id } }, key = { "saved-${it.identity.id}" }) { peer ->
-                DeviceRow(peer.identity.name, "已配对 · 尚未发现", state.selectedPeer?.identity?.id == peer.identity.id) { state.selectPeer(peer) }
+                DeviceRow(peer.identity.name, "已配对 · 尚未发现", state.selectedPeer?.identity?.id == peer.identity.id,
+                    onDelete = { state.deviceToRemove = DeviceToRemove(peer.identity.id, peer.identity.name, true) }) { state.selectPeer(peer) }
             }
             if (state.snapshot.devices.isEmpty() && state.snapshot.peers.isEmpty()) item {
                 Text("正在寻找同网设备…\n请在另一台电脑打开\nX-Dota SPE 或 CLI 服务。", color = Color(0xFF9DB3C4), fontSize = 13.sp, lineHeight = 22.sp)
@@ -89,13 +98,18 @@ private fun Sidebar(state: AppState) {
         OutlinedButton(onClick = { state.settings = !state.settings }, modifier = Modifier.fillMaxWidth()) { Text("本机共享与设置", color = Color.White) }
         Text(state.snapshot.identity.name, color = Color(0xFF9DB3C4), fontSize = 12.sp)
         state.snapshot.port?.let { Text("服务端口  $it", color = Color(0xFF9DB3C4), fontSize = 11.sp) }
+        Text("版本 ${AppInfo.VERSION}", color = Color(0xFF9DB3C4), fontSize = 11.sp)
     }
 }
 
 @Composable
-private fun DeviceRow(name: String, subtitle: String, selected: Boolean, onClick: () -> Unit) {
+private fun DeviceRow(name: String, subtitle: String, selected: Boolean, onDelete: () -> Unit, onClick: () -> Unit) {
     Column(Modifier.fillMaxWidth().background(if (selected) Color(0xFF315365) else Color(0xFF223C4D), RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(14.dp)) {
-        Text(name, color = Color.White, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(name, color = Color.White, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            TextButton(onClick = onDelete, contentPadding = PaddingValues(horizontal = 8.dp),
+                colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFAFC8D8))) { Text("删除", fontSize = 11.sp) }
+        }
         Text(subtitle, color = Color(0xFFAFC8D8), fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
     }
 }
@@ -194,12 +208,36 @@ private fun Settings(state: AppState, modifier: Modifier) {
             items(state.snapshot.peers, key = { it.identity.id }) { peer ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) { Text(peer.identity.name); Text(peer.identity.platform, color = Muted, fontSize = 12.sp) }
-                    TextButton(onClick = { state.action { state.backend.unpair(peer.identity.id) } }) { Text("解除配对") }
+                    TextButton(onClick = { state.deviceToRemove = DeviceToRemove(peer.identity.id, peer.identity.name, true) }) { Text("删除设备") }
                 }
             }
-            item { Text("关闭窗口后继续在系统托盘或菜单栏运行。通过菜单中的“退出”停止共享和传输。", color = Muted, fontSize = 12.sp) }
+            item {
+                Text("X-Dota SPE · 版本 ${AppInfo.VERSION}", fontWeight = FontWeight.SemiBold)
+                Text("关闭窗口后继续在系统托盘或菜单栏运行。通过菜单中的“退出”停止共享和传输。", color = Muted, fontSize = 12.sp)
+            }
         }
     }
+}
+
+@Composable
+private fun RemoveDeviceDialog(state: AppState) {
+    val target = state.deviceToRemove ?: return
+    AlertDialog(
+        onDismissRequest = { if (!state.removingDevice) state.deviceToRemove = null },
+        title = { Text("删除 ${target.name}？") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(if (target.paired) "将从本机设备列表移除，解除本机对该设备的信任，并取消发往它的传输任务。再次连接需要重新配对。" else "将从当前设备列表移除。")
+                Text("对方的文件不会被删除。手动刷新发现或重启 App 后，在线设备可能再次出现。", color = Muted, fontSize = 13.sp)
+            }
+        },
+        confirmButton = {
+            Button(onClick = { state.removeDevice() }, enabled = !state.removingDevice && !state.refreshingDevices) {
+                Text(if (state.removingDevice) "正在删除…" else "删除设备")
+            }
+        },
+        dismissButton = { TextButton(onClick = { state.deviceToRemove = null }, enabled = !state.removingDevice) { Text("取消") } },
+    )
 }
 
 @Composable

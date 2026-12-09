@@ -22,6 +22,18 @@ val bindgen = rustRelease.file("x-dota-spe-bindgen$executableSuffix")
 val jnaResourcePrefix = if (isWindows) "win32-x86-64" else "darwin-aarch64"
 val generatedBindings = layout.buildDirectory.dir("generated/uniffi")
 val nativeResources = layout.buildDirectory.dir("generated/native")
+val appVersion = providers.gradleProperty("xDotaAppVersion").get()
+require(appVersion.matches(Regex("[1-9][0-9]*\\.[0-9]+\\.[0-9]+"))) { "Invalid xDotaAppVersion: $appVersion" }
+val appInfoSources = layout.buildDirectory.dir("generated/appInfo")
+val generateAppInfo by tasks.registering {
+    inputs.property("appVersion", appVersion)
+    outputs.dir(appInfoSources)
+    doLast {
+        val source = appInfoSources.get().file("io/xdota/spe/AppInfo.kt").asFile
+        source.parentFile.mkdirs()
+        source.writeText("package io.xdota.spe\n\nobject AppInfo { const val VERSION = \"$appVersion\" }\n")
+    }
+}
 
 val localCargoHome = rootDir.resolve(".tools/cargo")
 val localCargo = localCargoHome.resolve("bin/cargo$executableSuffix")
@@ -78,6 +90,7 @@ kotlin {
     jvm("desktop")
     jvmToolchain(17)
     sourceSets {
+        commonMain { kotlin.srcDir(generateAppInfo) }
         commonMain.dependencies {
             implementation(compose.runtime)
             implementation(compose.foundation)
@@ -119,7 +132,7 @@ compose.desktop {
             targetFormats(if (isWindows) TargetFormat.Msi else TargetFormat.Dmg)
             packageName = "X-Dota SPE"
             // macOS installers require a strictly positive major version.
-            packageVersion = "1.0.2"
+            packageVersion = appVersion
             // Build beside a running App without replacing its bundle.
             providers.gradleProperty("xDotaDistributionDir").orNull?.let {
                 outputBaseDir.set(layout.buildDirectory.dir(it))

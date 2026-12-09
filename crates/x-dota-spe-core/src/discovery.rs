@@ -9,6 +9,11 @@ use std::{
 pub struct Discovery {
     daemon: ServiceDaemon,
     registration: Option<String>,
+    store: Store,
+    browse: Browse,
+}
+
+struct Browse {
     devices: Arc<Mutex<HashMap<String, Device>>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -38,6 +43,25 @@ impl Discovery {
             registration = Some(info.get_fullname().to_string());
             daemon.register(info)?;
         }
+        let browse = Self::browse(&daemon, store.clone())?;
+        Ok(Self {
+            daemon,
+            registration,
+            store,
+            browse,
+        })
+    }
+
+    // Renew the query and clear its cache without withdrawing our own service
+    // or overlapping old/new daemons on the same multicast socket.
+    pub fn refresh(&mut self) -> Result<()> {
+        self.daemon.stop_browse(SERVICE_TYPE)?;
+        self.browse = Self::browse(&self.daemon, self.store.clone())?;
+        Ok(())
+    }
+
+    fn browse(daemon: &ServiceDaemon, store: Store) -> Result<Browse> {
+        let local = store.load()?.identity;
         let events = daemon.browse(SERVICE_TYPE)?;
         let devices = Arc::new(Mutex::new(HashMap::new()));
         let items = devices.clone();
@@ -95,22 +119,28 @@ impl Discovery {
                 }
             }
         });
-        Ok(Self {
-            daemon,
-            registration,
-            devices,
-            task,
-        })
+        Ok(Browse { devices, task })
     }
 
     pub fn devices(&self) -> Vec<Device> {
-        self.devices.lock().unwrap().values().cloned().collect()
+        self.browse
+            .devices
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect()
+    }
+}
+
+impl Drop for Browse {
+    fn drop(&mut self) {
+        self.task.abort();
     }
 }
 
 impl Drop for Discovery {
     fn drop(&mut self) {
-        self.task.abort();
         if let Some(name) = &self.registration {
             let _ = self.daemon.unregister(name);
         }

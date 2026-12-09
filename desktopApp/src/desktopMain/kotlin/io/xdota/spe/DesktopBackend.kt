@@ -14,6 +14,7 @@ class DesktopBackend(profile: String, name: String) : TransferBackend {
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
     override suspend fun start() { io { native.start("0.0.0.0:0") } }
     override suspend fun stop() { io { native.stop() } }
+    override suspend fun refreshDiscovery() { io { native.refreshDiscovery() } }
     override suspend fun snapshot(): Snapshot = io { wireJson.decodeFromString(native.snapshot()) }
     override suspend fun inspect(address: String): Identity = io { wireJson.decodeFromString(native.inspect(address)) }
     override suspend fun pair(address: String, fingerprint: String) { io { native.pair(address, fingerprint) } }

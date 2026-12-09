@@ -49,6 +49,12 @@ impl SpeEngine {
         self.runtime.block_on(self.engine.stop());
     }
 
+    pub fn refresh_discovery(&self) -> Result<()> {
+        self.runtime
+            .block_on(self.engine.refresh_discovery())
+            .map_err(error)
+    }
+
     pub fn snapshot(&self) -> Result<String> {
         let snapshot = self
             .runtime

@@ -2,6 +2,8 @@ package io.xdota.spe
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
@@ -9,6 +11,116 @@ import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AppStateTest {
+    @Test
+    fun removingSelectedPeerRevokesTrustAndIgnoresLateBrowseResponse() = runTest {
+        val response = CompletableDeferred<List<Share>>()
+        val peer = Peer(Identity(id = "a", name = "A"), "a.local:1234")
+        val backend = FakeBackend().apply {
+            currentSnapshot = Snapshot(peers = listOf(peer), devices = listOf(device("a", trusted = true)))
+            shareResponse = { response.await() }
+        }
+        val state = AppState(backend, FakePicker(), this)
+        backgroundScope.launch { state.initialize() }
+        state.selectPeer(peer)
+        runCurrent()
+        state.deviceToRemove = DeviceToRemove("a", "A", true)
+        state.removeDevice()
+        runCurrent()
+        response.complete(listOf(Share("root", "Root", true)))
+        runCurrent()
+        assertEquals(listOf("a"), backend.unpaired)
+        assertNull(state.selectedPeer)
+        assertNull(state.selectedShare)
+        assertTrue(state.shares.isEmpty())
+        assertTrue(state.snapshot.peers.isEmpty())
+        assertTrue(state.snapshot.devices.isEmpty())
+        assertFalse(state.browsing)
+        assertFalse(state.removingDevice)
+        assertNull(state.deviceToRemove)
+    }
+
+    @Test
+    fun deletedDeviceStaysHiddenAcrossPollingUntilManualRefresh() = runTest {
+        val backend = FakeBackend().apply { currentSnapshot = Snapshot(devices = listOf(device("a"))) }
+        val state = AppState(backend, FakePicker(), this)
+        backgroundScope.launch { state.initialize() }
+        runCurrent()
+        state.deviceToRemove = DeviceToRemove("a", "A", false)
+        state.removeDevice()
+        runCurrent()
+        advanceTimeBy(750)
+        runCurrent()
+        assertTrue(state.snapshot.devices.isEmpty())
+        state.refreshDevices()
+        runCurrent()
+        assertEquals(1, backend.refreshCalls)
+        assertEquals(listOf("a"), state.snapshot.devices.map { it.id })
+        assertFalse(state.refreshingDevices)
+    }
+
+    @Test
+    fun snapshotStartedBeforeDeletionCannotRestoreRemovedPeer() = runTest {
+        val peer = Peer(Identity(id = "a"), "a.local:1234")
+        val backend = FakeBackend().apply { currentSnapshot = Snapshot(peers = listOf(peer)) }
+        val state = AppState(backend, FakePicker(), this)
+        backgroundScope.launch { state.initialize() }
+        runCurrent()
+        val response = CompletableDeferred<Snapshot>()
+        val old = backend.currentSnapshot
+        backend.snapshotResponse = { response.await() }
+        advanceTimeBy(750)
+        runCurrent()
+        state.deviceToRemove = DeviceToRemove("a", "A", true)
+        state.removeDevice()
+        runCurrent()
+        response.complete(old)
+        runCurrent()
+        assertTrue(state.snapshot.peers.isEmpty())
+    }
+
+    @Test
+    fun failedRemovalKeepsDeviceAndSelection() = runTest {
+        val peer = Peer(Identity(id = "a"), "a.local:1234")
+        val backend = FakeBackend().apply {
+            currentSnapshot = Snapshot(peers = listOf(peer))
+            unpairFailure = IllegalStateException("Cannot save trust")
+        }
+        val state = AppState(backend, FakePicker(), this)
+        backgroundScope.launch { state.initialize() }
+        state.selectPeer(peer)
+        runCurrent()
+        state.deviceToRemove = DeviceToRemove("a", "A", true)
+        state.removeDevice()
+        runCurrent()
+        assertEquals(peer, state.selectedPeer)
+        assertEquals(listOf(peer), state.snapshot.peers)
+        assertFalse(state.removingDevice)
+        assertEquals("Cannot save trust", state.error)
+    }
+
+    @Test
+    fun refreshFailureCanBeRetriedAndConcurrentRefreshIsIgnored() = runTest {
+        val response = CompletableDeferred<Unit>()
+        val backend = FakeBackend().apply { refreshResponse = { response.await() } }
+        val state = AppState(backend, FakePicker(), this)
+        state.refreshDevices()
+        runCurrent()
+        assertTrue(state.refreshingDevices)
+        state.refreshDevices()
+        runCurrent()
+        assertEquals(1, backend.refreshCalls)
+        response.completeExceptionally(IllegalStateException("mDNS unavailable"))
+        runCurrent()
+        assertEquals("mDNS unavailable", state.error)
+        assertFalse(state.refreshingDevices)
+        backend.refreshResponse = {}
+        state.refreshDevices()
+        runCurrent()
+        assertEquals(2, backend.refreshCalls)
+        assertFalse(state.refreshingDevices)
+        assertNull(state.error)
+    }
+
     @Test
     fun delayedDeviceResponseCannotReplaceNewSelection() = runTest {
         val oldResponse = CompletableDeferred<List<Share>>()
@@ -60,6 +172,8 @@ class AppStateTest {
     }
 }
 
+private fun device(id: String, trusted: Boolean = false) = Device(id, id.uppercase(), "test", fingerprint = id, trusted = trusted, online = true)
+
 private class FakePicker(private val picked: CompletableDeferred<List<PickedFile>> = CompletableDeferred(emptyList())) : FilePicker {
     override suspend fun files() = picked.await()
     override suspend fun folder(): PickedFile? = null
@@ -68,16 +182,27 @@ private class FakePicker(private val picked: CompletableDeferred<List<PickedFile
 }
 
 private class FakeBackend : TransferBackend {
+    var currentSnapshot = Snapshot()
+    var snapshotResponse: suspend () -> Snapshot = { currentSnapshot }
+    var refreshResponse: suspend () -> Unit = {}
+    var refreshCalls = 0
+    var unpairFailure: Exception? = null
+    val unpaired = mutableListOf<String>()
     var shareResponse: suspend (String) -> List<Share> = { emptyList() }
     val queued = mutableListOf<TransferRequest>()
     override suspend fun start() {}
     override suspend fun stop() {}
-    override suspend fun snapshot() = Snapshot()
+    override suspend fun snapshot() = snapshotResponse()
+    override suspend fun refreshDiscovery() { refreshCalls++; refreshResponse() }
     override suspend fun inspect(address: String) = error("unused")
     override suspend fun pair(address: String, fingerprint: String) = error("unused")
     override suspend fun approve(request: String, fingerprint: String) = error("unused")
     override suspend fun reject(request: String) = error("unused")
-    override suspend fun unpair(peer: String) = error("unused")
+    override suspend fun unpair(peer: String) {
+        unpairFailure?.let { throw it }
+        unpaired += peer
+        currentSnapshot = currentSnapshot.copy(peers = currentSnapshot.peers.filterNot { it.identity.id == peer })
+    }
     override suspend fun setAddress(peer: String, address: String) {}
     override suspend fun addShare(path: String, name: String, writable: Boolean) = error("unused")
     override suspend fun removeShare(id: String) = error("unused")

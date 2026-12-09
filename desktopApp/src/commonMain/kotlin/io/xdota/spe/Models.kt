@@ -47,6 +47,7 @@ val wireJson = Json { ignoreUnknownKeys = true }
 interface TransferBackend {
     suspend fun start()
     suspend fun stop()
+    suspend fun refreshDiscovery()
     suspend fun snapshot(): Snapshot
     suspend fun inspect(address: String): Identity
     suspend fun pair(address: String, fingerprint: String)

@@ -1,5 +1,25 @@
 # macOS 验证记录
 
+## 2026-12-09：1.0.3 设备管理与版本显示
+
+- 设备列表和设置页支持删除设备，确认后撤销本机信任、取消发往该设备的任务，并清空当前浏览状态。设备在本次会话中暂时隐藏，手动刷新或重启后可重新发现在线设备；重新配对后也会重新显示。
+- “刷新发现”停止旧的 mDNS 查询并清除缓存，再发起新查询，保留本机广播、接收服务和端口。初版直接重建 daemon 在同机双实例测试中未能重新发现对端，改为复用 daemon 后该回归通过。
+- 侧栏和设置页显示 `1.0.3`；界面与安装包版本统一从 `gradle.properties` 的 `xDotaAppVersion` 生成，已核对打包 App 的 `Info.plist` 版本。
+- Rust 常规测试 **18 个通过**，格式与 Clippy 检查通过。
+- Kotlin `desktopTest` **9 个通过**：新增删除后旧请求隔离、轮询不恢复已删除设备、删除失败保留设备，以及刷新失败重试和重复点击保护。真实 UniFFI 测试验证刷新后的端口、身份、信任保持不变，重新发现对端并完成上传、下载和 CLI 互通。
+- 独立 App 构建、原生库加载、mDNS 发现、CLI 配对及双向文件传输检查通过。新产物位于 `desktopApp/build/compose/binaries/1.0.3/main/app/X-Dota SPE.app`。
+
+```bash
+JAVA_HOME=$(/usr/libexec/java_home -v 17) bash ./gradlew \
+  :desktopApp:desktopTest :desktopApp:createDistributable \
+  -PxDotaDistributionDir=compose/binaries/1.0.3
+
+python3 -B tests/macos_package_smoke.py \
+  --app 'desktopApp/build/compose/binaries/1.0.3/main/app/X-Dota SPE.app'
+```
+
+本次验证使用隔离配置，没有替换正在运行的旧 App。使用新版本前，请从旧 App 菜单选择“退出并停止共享”。本次没有构建 Windows 安装包；两台实机的发现刷新与界面点击仍需验收。
+
 ## 2026-12-09：1.0.2 接收端空闲超时
 
 已同步远端 Windows 适配提交 `921518a`，并保留本地 1.0.1 发送端修复。用户随后报告 Mac→Windows 在约 33% 时失败，错误为 `400 Bad Request: {"error":"upload stalled: deadline has elapsed"}`。该文本来自接收端等待下一块请求数据的 30 秒定时器，不能据此断定停顿是网络、源文件读取还是系统调度造成的。

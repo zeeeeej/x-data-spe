@@ -38,6 +38,16 @@ class NativeInteropTest {
             }
             b.approve(pending.id, a.snapshot().identity.fingerprint)
             withTimeout(10_000) { pairing.await() }
+            val sender = a.snapshot()
+            a.refreshDiscovery()
+            b.refreshDiscovery()
+            assertEquals(sender.port, a.snapshot().port)
+            assertEquals(receiver.port, b.snapshot().port)
+            assertEquals(sender.identity, a.snapshot().identity)
+            assertEquals(receiver.identity.id, a.snapshot().peers.single().identity.id)
+            withTimeout(20_000) {
+                while (a.snapshot().devices.none { it.id == receiver.identity.id && it.online }) delay(100)
+            }
             val share = a.shares(receiver.identity.id).single()
             val upload = a.enqueue(TransferRequest(receiver.identity.id, share.id, "原生.bin", source.toString(), "upload"))
             awaitCompleted(a, upload)
