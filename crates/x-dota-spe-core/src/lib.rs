@@ -6,6 +6,7 @@ pub mod model;
 pub mod path_guard;
 pub mod server;
 pub mod tls;
+mod upload;
 
 use anyhow::{Context, Result};
 use config::Store;

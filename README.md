@@ -49,11 +49,13 @@ JAVA_HOME=/path/to/jdk17/Contents/Home bash scripts/package-macos.sh
 - CLI：`target/release/x-dota-spe`
 - Rust 动态库：`target/release/libx_dota_spe_ffi.dylib`
 - App：`desktopApp/build/compose/binaries/main/app/X-Dota SPE.app`
-- DMG：`desktopApp/build/compose/binaries/main/dmg/X-Dota SPE-1.0.0.dmg`
+- DMG：`desktopApp/build/compose/binaries/main/dmg/X-Dota SPE-1.0.2.dmg`
 
 Gradle 构建会先编译 Rust、运行 UniFFI 生成 Kotlin 绑定，然后把动态库放进 JNA 的 `darwin-aarch64` 资源目录。绑定文件不手工维护。App 包含 Java 运行时。首期打包配置未包含 Developer ID 签名和公证，不是商店发行包。
 
-Rust 工具链锁定为 1.88.0，Kotlin 为 2.2.21，Compose 为 1.8.2，Gradle 为 8.13，UniFFI 为 0.29.4。已保留真实解析生成的 `Cargo.lock`；Cargo 配置优先选择与当前 Rust 兼容的依赖版本。macOS 安装包版本为 `1.0.0`，满足打包器对主版本大于零的要求；Rust crate 版本仍为 `0.1.0`。
+Rust 工具链锁定为 1.88.0，Kotlin 为 2.2.21，Compose 为 1.8.2，Gradle 为 8.13，UniFFI 为 0.29.4。已保留真实解析生成的 `Cargo.lock`；Cargo 配置优先选择与当前 Rust 兼容的依赖版本。桌面安装包版本为 `1.0.2`，满足打包器对主版本大于零的要求；Rust crate 版本仍为 `0.1.0`。
+
+若旧 App 正从构建目录运行，可以指定独立输出目录：`bash ./gradlew :desktopApp:packageDmg -PxDotaDistributionDir=compose/binaries/1.0.2`。此时产物在 `desktopApp/build/compose/binaries/1.0.2/main/` 下，避免覆盖运行中的旧 App。
 
 ### Windows x64
 
@@ -67,7 +69,7 @@ Rust 工具链锁定为 1.88.0，Kotlin 为 2.2.21，Compose 为 1.8.2，Gradle 
 
 也可使用 `-JavaHome`、`-MingwBin` 和 `-WixBin` 指定已有工具路径。脚本优先使用项目 `.tools` 内的 Rust 或当前 `PATH` 中的 Cargo，复用本机 Gradle 8.13 或将校验过的 Gradle 下载到 `.tools`。脚本会运行 Rust 和桌面互通测试，再生成包含 Java 运行时与 Rust DLL 的按用户安装的 MSI。直接安装此包无需单独安装 Java、Rust 或 WiX。
 
-- MSI 安装包位于 `desktopApp/build/compose/binaries/main/msi/X-Dota SPE-1.0.0.msi`。
+- MSI 安装包位于 `desktopApp/build/compose/binaries/main/msi/X-Dota SPE-1.0.2.msi`。
 - 独立程序位于 `desktopApp/build/compose/binaries/main/app/X-Dota SPE/X-Dota SPE.exe`。
 - CLI 位于 `target/release/x-dota-spe.exe`。
 
@@ -138,6 +140,10 @@ x-dota-spe unpair <B-id>
 
 新目录默认只读。App 的单文件下载保存对话框允许选择新文件名；上传保留源文件名。同名上传失败时，可使用 CLI 的 `--as` 指定新名称。
 
+上传持续有进展时没有 5 分钟总时限；连续 60 秒没有发送新数据才判为停滞。进度到 100% 后会显示「等待对端校验与保存」，收到有效确认才显示完成。确认最长等待 5 分钟；如果确认超时，请先检查接收目录是否已有该文件再重试。失败文字可以选中复制。
+
+若出现 `peer returned 400 ... upload stalled: deadline has elapsed`，这是旧接收端连续 30 秒没有收到下一块数据。1.0.2 将接收阈值统一为 60 秒，真正停滞时返回 HTTP 408 和已接收/总字节数。Mac→Windows 上传时，需要更新 Windows 接收程序才能生效；只更新 Mac 无法改变旧 Windows 的阈值。这个修改允许短暂停顿恢复，不能修复持续断网或持续读盘阻塞。Windows 重启后请按当前服务端口更新连接地址和限定端口的防火墙规则。
+
 默认配置在 macOS 为 `~/Library/Application Support/x-dota-spe/default`，在 Windows 为 `%APPDATA%\x-dota-spe\default`。使用 `X_DOTA_SPE_PROFILE` 和 `X_DOTA_SPE_NAME` 可给 App 指定独立身份，适合同机测试。macOS 的配置目录权限为 `0700`，包含私钥的配置文件为 `0600`；Windows 配置继承用户配置目录的访问权限。请勿复制该配置给另一台设备或把它加入版本库。
 
 ## 验证
@@ -151,6 +157,12 @@ python3 -B tests/macos_package_smoke.py
 
 # 大于 4 GiB 的传输测试；至少预留 10 GiB 磁盘空间
 bash scripts/rust.sh test -p x-dota-spe-core transfers_more_than_four_gibibytes -- --ignored
+
+# 超过 5 分钟的真实 TLS 慢速上传回归，约需 306 秒
+bash scripts/rust.sh test -p x-dota-spe-core upload_can_run_longer_than_five_minutes -- --ignored
+
+# 真实接收端回归：35 秒停顿后恢复、60 秒持续停滞清理；约需 61 秒
+bash scripts/rust.sh test -p x-dota-spe-core --test integration upload_ -- --ignored
 ```
 
 Rust / CLI 测试数据使用 `target/`，Kotlin 原生互通测试使用 `desktopApp/build/`；打包 App 测试的独立配置和临时文件位于 `~/Documents/tmp/x-dota-spe/`。测试结束清理自身夹具，不使用默认身份或用户共享目录。真实 TLS 回环传输、Kotlin 两实例互通、CLI↔打包 App、同机 mDNS 和 4 GiB + 17 字节下载均已通过；两台 Mac 的实际 Wi-Fi 互传、界面操作和系统授权仍需实机验收。

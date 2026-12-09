@@ -213,11 +213,13 @@ private fun Transfers(state: AppState) {
                     Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("${if (task.request.direction == "upload") "↑" else "↓"}  ${task.request.remotePath}", fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            val label = when (task.state) { "queued" -> "排队中"; "hashing" -> "计算校验值"; "transferring" -> "传输中"; "completed" -> "已完成"; "failed" -> "失败"; "cancelled" -> "已取消"; else -> task.state }
-                            Text(task.error ?: "$label · ${formatBytes(task.transferred)} / ${formatBytes(task.total)} · ${formatBytes(task.bytesPerSecond)}/s", fontSize = 11.sp, color = if (task.error == null) Muted else Color(0xFFAF392C), maxLines = 2)
+                            val label = when (task.state) { "queued" -> "排队中"; "hashing" -> "计算校验值"; "transferring" -> "传输中"; "verifying" -> "等待对端校验与保存"; "completed" -> "已完成"; "failed" -> "失败"; "cancelled" -> "已取消"; else -> task.state }
+                            SelectionContainer {
+                                Text(task.error ?: "$label · ${formatBytes(task.transferred)} / ${formatBytes(task.total)} · ${formatBytes(task.bytesPerSecond)}/s", fontSize = 11.sp, color = if (task.error == null) Muted else Color(0xFFAF392C), maxLines = if (task.error == null) 2 else Int.MAX_VALUE)
+                            }
                             LinearProgressIndicator(progress = { if (task.state == "completed") 1f else if (task.total > 0) (task.transferred.toDouble() / task.total).toFloat().coerceIn(0f, 1f) else 0f }, modifier = Modifier.fillMaxWidth().padding(top = 5.dp))
                         }
-                        if (task.state in listOf("queued", "hashing", "transferring")) TextButton(onClick = { state.action { state.backend.cancel(task.id) } }) { Text("取消") }
+                        if (task.state in listOf("queued", "hashing", "transferring", "verifying")) TextButton(onClick = { state.action { state.backend.cancel(task.id) } }) { Text("取消") }
                         if (task.state in listOf("failed", "cancelled")) TextButton(onClick = { state.action { state.backend.retry(task.id) } }) { Text("重试") }
                     }
                 }

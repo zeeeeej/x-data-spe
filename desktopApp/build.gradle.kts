@@ -119,7 +119,11 @@ compose.desktop {
             targetFormats(if (isWindows) TargetFormat.Msi else TargetFormat.Dmg)
             packageName = "X-Dota SPE"
             // macOS installers require a strictly positive major version.
-            packageVersion = "1.0.0"
+            packageVersion = "1.0.2"
+            // Build beside a running App without replacing its bundle.
+            providers.gradleProperty("xDotaDistributionDir").orNull?.let {
+                outputBaseDir.set(layout.buildDirectory.dir(it))
+            }
             description = "X-Dota local network file transfer"
             vendor = "xpl"
             modules("java.net.http", "jdk.unsupported")

@@ -156,7 +156,6 @@ pub async fn transfer(
     progress: Progress,
 ) -> Result<()> {
     let config = store.load()?;
-    let client = tls::client(&config, &peer.identity.fingerprint)?;
     let url = format!(
         "{}/v1/shares/{}/file",
         base_url(&peer.address)?,
@@ -164,6 +163,7 @@ pub async fn transfer(
     );
     crate::path_guard::components(&request.remote_path).map_err(anyhow::Error::msg)?;
     if request.direction == "upload" {
+        let client = tls::upload_client(&config, &peer.identity.fingerprint)?;
         let source = request.local_path.clone();
         progress(0, 0, "hashing");
         let (file, size, digest) = tokio::task::spawn_blocking(move || -> Result<_> {
@@ -182,40 +182,20 @@ pub async fn transfer(
             Ok((file, size, digest))
         })
         .await??;
-        let mut reader = ReaderStream::with_capacity(tokio::fs::File::from_std(file), 128 * 1024);
-        progress(0, size, "transferring");
-        let on_progress = progress.clone();
-        let stream = async_stream::try_stream! {
-            let mut sent = 0u64;
-            while let Some(chunk) = reader.next().await {
-                let chunk = chunk?;
-                sent += chunk.len() as u64;
-                on_progress(sent, size, "transferring");
-                yield chunk;
-            }
-        };
-        fn upload_body(
-            stream: impl futures_util::Stream<Item = std::io::Result<axum::body::Bytes>>
-                + Send
-                + 'static,
-        ) -> reqwest::Body {
-            reqwest::Body::wrap_stream(stream)
-        }
-        let response = client
+        let reader = ReaderStream::with_capacity(tokio::fs::File::from_std(file), 128 * 1024);
+        let request = client
             .put(url)
             .query(&[("path", request.remote_path)])
             .header("content-length", size)
-            .header("x-dota-sha256", &digest)
-            .body(upload_body(stream))
-            .send()
-            .await?;
-        let receipt: Receipt = json(response).await?;
+            .header("x-dota-sha256", &digest);
+        let receipt = crate::upload::send(request, reader, size, progress.clone()).await?;
         anyhow::ensure!(
             receipt.size == size && receipt.sha256 == digest,
             "peer returned an invalid integrity receipt"
         );
         progress(size, size, "completed");
     } else if request.direction == "download" {
+        let client = tls::client(&config, &peer.identity.fingerprint)?;
         let response = checked(
             client
                 .get(url)

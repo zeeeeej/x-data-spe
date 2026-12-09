@@ -157,15 +157,25 @@ pub fn client_config(config: &Config, expected: Option<&str>) -> Result<rustls::
     Ok(tls)
 }
 
-pub fn client(config: &Config, expected: &str) -> Result<reqwest::Client> {
+fn client_builder(config: &Config, expected: &str) -> Result<reqwest::ClientBuilder> {
     Ok(reqwest::Client::builder()
         .use_preconfigured_tls(client_config(config, Some(expected))?)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(10))
+        .http1_only())
+}
+
+pub fn client(config: &Config, expected: &str) -> Result<reqwest::Client> {
+    Ok(client_builder(config, expected)?
         // Download headers include a digest computed before streaming. Allow time
         // for large files on slower disks; explicit cancellation remains immediate.
         .read_timeout(std::time::Duration::from_secs(300))
-        .http1_only()
         .build()?)
+}
+
+pub(crate) fn upload_client(config: &Config, expected: &str) -> Result<reqwest::Client> {
+    // A read timeout also limits the wait for the first response, including all
+    // time spent uploading. Uploads instead use progress/receipt deadlines.
+    Ok(client_builder(config, expected)?.build()?)
 }

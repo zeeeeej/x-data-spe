@@ -1,8 +1,57 @@
 # macOS 验证记录
 
+## 2026-12-09：1.0.2 接收端空闲超时
+
+已同步远端 Windows 适配提交 `921518a`，并保留本地 1.0.1 发送端修复。用户随后报告 Mac→Windows 在约 33% 时失败，错误为 `400 Bad Request: {"error":"upload stalled: deadline has elapsed"}`。该文本来自接收端等待下一块请求数据的 30 秒定时器，不能据此断定停顿是网络、源文件读取还是系统调度造成的。
+
+复现与修复结果：
+
+- 在真实 TLS 上传中先发送 1/3 数据，再暂停 35 秒。旧接收端在 **30.62 秒**失败，返回与用户完全相同的 HTTP 400 和错误文本。
+- 发送端与接收端现在共用 60 秒空闲阈值。相同的 35 秒暂停测试修复后通过，接收文件内容和 SHA-256 校验通过。
+- 另一个真实 TLS 测试发送 1/3 数据后持续停滞。接收端在 60 秒阈值返回 HTTP 408，包含 `1/3 bytes`，并清理临时文件。两项长时测试合计运行 **60.64 秒**。
+- 新增 3 个接收逻辑测试：状态码与字节计数、空数据块不能延长期限、持续有数据时重新计算空闲期限。
+- Rust 常规测试 **18 个通过**，格式与 Clippy 检查通过；macOS release 构建、Kotlin `desktopTest` **4 个通过**，已生成独立 App 1.0.2。新 App 的启动、原生库加载、mDNS 和 CLI 上传 / 下载检查通过。
+
+日志位于 `target/checks/receiver-gap-before.log`、`receiver-gap-after.log`、`receiver-fix-rust-tests.log`、`receiver-fix-clippy.log` 和 `receiver-fix-desktop-build.log`。
+
+这次接收阈值改动必须更新接收设备才生效。Mac→Windows 场景中，需要在 Windows 应用修复代码并重新构建、退出旧服务后运行新程序；仅替换 Mac App 不会改变 Windows 的 30 秒定时器。Windows 重启后应按界面当前端口更新手动连接和限定端口的防火墙规则。本机没有执行 Windows 新版本构建或用户 ZIP 的跨机重传；持续超过 60 秒的数据停顿仍需进一步定位。
+
+## 2026-12-09：1.0.1 上传超时修复
+
+修复了上传请求在等待首个响应时被固定 300 秒读取超时中断的问题。现在连接限时 10 秒，上传按连续 60 秒无新字节交给网络层判断停滞；发送完后单独等待最多 300 秒接收确认。任务增加「等待对端校验与保存」状态，等待期间可取消，错误文字完整显示并可选中复制。接收确认的长度与 SHA-256 校验保留，传输协议没有变化。
+
+本次验证：
+
+- Rust 常规测试 **15 个通过**，包括新增的 6 个上传回归：持续发送和延迟确认、源文件读取停滞、接收端停止读取、确认响应头 / 响应体超时、空文件 / 提前拒绝，以及等待确认时取消。网络场景使用真实 TLS 1.3、证书固定和客户端证书。
+- 独立长时回归 **1 个通过，耗时 306.40 秒**：生产上传客户端和上传流程向本机 TLS 测试接收端持续发送 153 个数据块，接收字节数完整。测试专门验证超过原 300 秒限制，使用限速生成的数据，不作为 Windows 磁盘写入或吞吐量基准。
+- Rust 格式检查、Clippy `--workspace --all-targets -- -D warnings`、release workspace 构建通过。
+- Kotlin `desktopTest` **4 个通过**，包括真实 UniFFI 互通。
+- CLI 配对 / 上传 / 下载回归通过；新版打包 App 的启动、动态库加载、mDNS、配对及 CLI 上传 / 下载检查通过。
+- `hdiutil verify` 校验新版 DMG 有效。
+
+为保留当前运行的旧 App，本次使用独立输出目录：
+
+```bash
+JAVA_HOME=$(/usr/libexec/java_home -v 17) bash ./gradlew \
+  :desktopApp:desktopTest :desktopApp:packageDmg \
+  -PxDotaDistributionDir=compose/binaries/1.0.1
+
+bash scripts/rust.sh test -p x-dota-spe-core \
+  upload_can_run_longer_than_five_minutes -- --ignored --nocapture
+
+python3 -B tests/macos_package_smoke.py \
+  --app 'desktopApp/build/compose/binaries/1.0.1/main/app/X-Dota SPE.app'
+```
+
+新 App 位于 `desktopApp/build/compose/binaries/1.0.1/main/app/X-Dota SPE.app`，DMG 位于 `desktopApp/build/compose/binaries/1.0.1/main/dmg/X-Dota SPE-1.0.1.dmg`。先从旧 App 菜单选择「退出并停止共享」，再启动新版本；关闭窗口仍会保留旧后台服务。
+
+日志位于 `target/checks/timeout-fix-*.log` 和 `target/checks/upload-over-five-minutes.log`。本次未操作用户的 Windows 文件或替换运行中的旧 App；原 ZIP 的 Mac→Windows 实机重传仍需用新版本确认。
+
+## 2026-12-08：首次构建
+
 验证日期：2026-12-08。环境为 macOS arm64、项目本地 Rust 1.88.0、JDK 17、Gradle 8.13。之前阻塞构建的网络和本地 socket 限制已解除，以下结果均来自实际编译和执行。
 
-## 构建产物
+### 构建产物
 
 | 产物 | 位置 | 验证 |
 | --- | --- | --- |
@@ -13,7 +62,7 @@
 
 安装包约 74 MiB，App 约 136 MiB。未配置 Developer ID 签名和公证。
 
-## 已通过的检查
+### 已通过的检查
 
 - Rust release workspace 构建、`cargo fmt --all -- --check`、Clippy `--workspace --all-targets -- -D warnings`。
 - Rust 常规测试 9 个：CLI 参数树；路径校验、Unicode、符号链接拒绝、无覆盖提交与临时文件清理；真实 TLS 配对 / 浏览 / 上传 / 下载 / 只读 / 同名拒绝 / 撤销；配对拒绝；服务实例互斥；校验失败和中断清理。
@@ -26,7 +75,7 @@
 
 测试均使用隔离身份和自建文件。没有修改默认 App 配置、用户共享目录或全局 Rust 安装。
 
-## 构建中修复的问题
+### 构建中修复的问题
 
 - 为 Rust 1.88 启用兼容版本解析并生成 `Cargo.lock`，避免选择要求更新编译器的依赖。
 - UniFFI 生成器显式使用项目本地 Cargo / Rustup，避免读取 lockfile 时误用系统 Rust 1.69。
@@ -34,7 +83,7 @@
 - macOS 安装包版本设为 `1.0.0`，满足打包器正整数主版本要求。
 - Gradle 复用已有安装与只读依赖缓存，构建缓存和新增下载留在项目中。
 
-## 复现
+### 复现
 
 ```bash
 # 工具链准备、Rust 构建 / 测试 / Clippy、CLI 测试、桌面测试、DMG
@@ -52,7 +101,7 @@ hdiutil verify 'desktopApp/build/compose/binaries/main/dmg/X-Dota SPE-1.0.0.dmg'
 
 构建日志位于 `.tools/build-logs/`。本次最终桌面、打包 App 和大文件检查日志分别为 `target/checks/desktop-build.log`、`target/checks/package-smoke.log`、`target/checks/large-file-test.log`。Gradle 测试报告位于 `desktopApp/build/reports/tests/desktopTest/index.html`。
 
-## 尚需实机验收
+### 尚需实机验收
 
 - 两台 Mac 在实际 Wi-Fi 网络下发现及 CLI↔App、App↔App 双向互传；当前验证的两端均运行于同一台 Mac。
 - 系统首次局域网授权、防火墙、路由器客户端隔离场景。

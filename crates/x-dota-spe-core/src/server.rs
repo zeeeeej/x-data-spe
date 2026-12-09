@@ -1,14 +1,14 @@
 use crate::{config::Store, files, model::*, tls};
 use anyhow::{Context, Result};
 use axum::{
-    body::Body,
+    body::{Body, Bytes},
     extract::{DefaultBodyLimit, Path as RoutePath, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post, put},
     Extension, Json, Router,
 };
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -28,6 +28,7 @@ struct Session {
     certificate_hex: String,
 }
 
+#[derive(Debug)]
 struct ApiError(StatusCode, String);
 impl From<anyhow::Error> for ApiError {
     fn from(error: anyhow::Error) -> Self {
@@ -277,13 +278,16 @@ async fn upload(
     let mut hash = Sha256::new();
     let mut received = 0u64;
     loop {
-        let next = tokio::time::timeout(Duration::from_secs(30), stream.next())
-            .await
-            .context("upload stalled")?;
+        let next = next_upload_chunk(
+            &mut stream,
+            received,
+            expected_size,
+            crate::upload::IDLE_TIMEOUT,
+        )
+        .await?;
         let Some(chunk) = next else {
             break;
         };
-        let chunk = chunk.map_err(|e| anyhow::anyhow!(e))?;
         shared_root(&state, &session, &id, true)?;
         received = received
             .checked_add(chunk.len() as u64)
@@ -315,6 +319,39 @@ async fn upload(
         size: received,
         sha256: digest,
     }))
+}
+
+async fn next_upload_chunk(
+    stream: &mut (impl Stream<Item = std::result::Result<Bytes, axum::Error>> + Unpin),
+    received: u64,
+    expected: u64,
+    idle: Duration,
+) -> ApiResult<Option<Bytes>> {
+    let deadline = tokio::time::Instant::now() + idle;
+    loop {
+        let next = tokio::select! {
+            biased;
+            _ = tokio::time::sleep_until(deadline) => return Err(ApiError(
+                StatusCode::REQUEST_TIMEOUT,
+                format!("upload stalled: no data received for {} seconds ({received}/{expected} bytes); check sender file reads and network connectivity", idle.as_secs_f64()),
+            )),
+            next = stream.next() => next,
+        };
+        match next {
+            Some(Ok(chunk)) if chunk.is_empty() => {
+                // Empty frames are not progress and must not keep a request alive.
+                tokio::task::yield_now().await;
+            }
+            Some(Ok(chunk)) => return Ok(Some(chunk)),
+            Some(Err(error)) => {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!("upload body read failed after {received}/{expected} bytes: {error}"),
+                ))
+            }
+            None => return Ok(None),
+        }
+    }
 }
 
 pub struct ServerHandle {
@@ -409,3 +446,6 @@ pub async fn start(store: Store, bind: &str) -> Result<ServerHandle> {
         _lock: lock,
     })
 }
+
+#[cfg(test)]
+mod tests;

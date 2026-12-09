@@ -242,6 +242,100 @@ async fn corrupted_and_interrupted_uploads_leave_no_files() {
 }
 
 #[tokio::test]
+#[ignore = "real-time regression: pause an upload for 35 seconds"]
+async fn upload_resumes_after_thirty_second_receive_gap() {
+    use futures_util::StreamExt;
+    use sha2::{Digest, Sha256};
+    let root = fixture();
+    let a = Engine::open(root.path().join("a"), "A").unwrap();
+    let b = Engine::open(root.path().join("b"), "B").unwrap();
+    let shared = root.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    let share = b
+        .store
+        .add_share(shared.to_str().unwrap(), "Receive", true)
+        .unwrap();
+    let port = b.start("127.0.0.1:0").await.unwrap();
+    let address = format!("127.0.0.1:{port}");
+    pair(&a, &b, &address).await;
+    let client = x_dota_spe_core::tls::client(
+        &a.store.load().unwrap(),
+        &b.store.load().unwrap().identity.id,
+    )
+    .unwrap();
+    let source = futures_util::stream::once(async { Ok::<_, std::io::Error>(vec![b'a']) }).chain(
+        futures_util::stream::once(async {
+            tokio::time::sleep(Duration::from_secs(35)).await;
+            Ok::<_, std::io::Error>(vec![b'b', b'c'])
+        }),
+    );
+    let response = client
+        .put(format!(
+            "https://{address}/v1/shares/{}/file",
+            share.share.id
+        ))
+        .query(&[("path", "paused.bin")])
+        .header("content-length", 3)
+        .header("x-dota-sha256", hex::encode(Sha256::digest(b"abc")))
+        .body(reqwest::Body::wrap_stream(source))
+        .timeout(Duration::from_secs(45))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let receipt = response.text().await.unwrap();
+    a.stop().await;
+    b.stop().await;
+    assert!(status.is_success(), "{status}: {receipt}");
+    assert_eq!(std::fs::read(shared.join("paused.bin")).unwrap(), b"abc");
+}
+
+#[tokio::test]
+#[ignore = "real-time regression: wait for the 60-second receive idle timeout"]
+async fn upload_receive_timeout_cleans_partial_file() {
+    use futures_util::StreamExt;
+    let root = fixture();
+    let a = Engine::open(root.path().join("a"), "A").unwrap();
+    let b = Engine::open(root.path().join("b"), "B").unwrap();
+    let shared = root.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    let share = b
+        .store
+        .add_share(shared.to_str().unwrap(), "Receive", true)
+        .unwrap();
+    let port = b.start("127.0.0.1:0").await.unwrap();
+    let address = format!("127.0.0.1:{port}");
+    pair(&a, &b, &address).await;
+    let client = x_dota_spe_core::tls::client(
+        &a.store.load().unwrap(),
+        &b.store.load().unwrap().identity.id,
+    )
+    .unwrap();
+    let source = futures_util::stream::once(async { Ok::<_, std::io::Error>(vec![b'a']) })
+        .chain(futures_util::stream::pending());
+    let response = client
+        .put(format!(
+            "https://{address}/v1/shares/{}/file",
+            share.share.id
+        ))
+        .query(&[("path", "stalled.bin")])
+        .header("content-length", 3)
+        .header("x-dota-sha256", "0".repeat(64))
+        .body(reqwest::Body::wrap_stream(source))
+        .timeout(Duration::from_secs(75))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let error = response.text().await.unwrap();
+    a.stop().await;
+    b.stop().await;
+    assert_eq!(status, reqwest::StatusCode::REQUEST_TIMEOUT, "{error}");
+    assert!(error.contains("1/3 bytes"), "{error}");
+    assert_eq!(std::fs::read_dir(shared).unwrap().count(), 0);
+}
+
+#[tokio::test]
 #[ignore = "manual large-file acceptance: requires >10 GiB free disk space"]
 async fn transfers_more_than_four_gibibytes() {
     let root = fixture();
