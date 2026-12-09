@@ -1,0 +1,24 @@
+[workspace]
+members = ["crates/x-dota-spe-core", "crates/x-dota-spe-cli", "crates/x-dota-spe-ffi"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.47", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io", "rt"] }
+sha2 = "0.10"
+hex = "0.4"
+uuid = { version = "1.18", features = ["v4", "serde"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+[profile.release]
+lto = "thin"
+strip = "debuginfo"

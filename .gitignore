@@ -1,0 +1,8 @@
+/.tools/
+/target/
+/.gradle/
+/.kotlin/
+**/build/
+/local.properties
+*.dmg
+.DS_Store
