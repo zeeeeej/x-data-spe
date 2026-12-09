@@ -1,5 +1,28 @@
 # macOS 验证记录
 
+## 2026-12-09：1.0.4 发现名称重命名循环
+
+实机发现流量中观察到 Windows 的实例名和主机名持续递增，且 SRV 目标与 A 记录名称不一致；观察结果和独立 TCP 连通性问题见 [设备发现排查](DISCOVERY.md)。现象与上游 `mdns-sd` 的无限重命名问题一致，依赖由 `0.15.2` 升级至包含相关修复的 `0.22.1`。继续排除 loopback 广播接口，保持局域网地址语义；按设备身份聚合有效广播实例，旧名字消失时不再把新实例误判离线，并剔除过期实例的地址。
+
+本次验证：
+
+- Rust 常规测试 **20 个通过**，新增两项广播实例回归，覆盖改名后的迟到移除、最后实例离线、地址聚合去重、旧地址移除及不同身份隔离。
+- Rust 格式检查、Clippy、release workspace 构建通过；保留更新后的 `Cargo.lock`。
+- Kotlin `desktopTest` **9 个通过**，真实 UniFFI 测试包含刷新后重新发现、身份和端口保持、上传下载及 CLI 互通。
+- 1.0.4 独立 App 的启动、原生库加载、mDNS 发现、CLI 配对与双向传输检查通过，使用隔离配置。
+- 已核对生成的界面版本号和 App `Info.plist` 都为 `1.0.4`。产物为 `desktopApp/build/compose/binaries/1.0.4/main/app/X-Dota SPE.app`。
+
+```bash
+JAVA_HOME=$(/usr/libexec/java_home -v 17) bash ./gradlew \
+  :desktopApp:desktopTest :desktopApp:createDistributable \
+  -PxDotaDistributionDir=compose/binaries/1.0.4
+
+python3 -B tests/macos_package_smoke.py \
+  --app 'desktopApp/build/compose/binaries/1.0.4/main/app/X-Dota SPE.app'
+```
+
+Windows 仍需更新构建并退出旧服务后重新测试；本机未运行 Windows 构建，也未更改其防火墙。Mac→Windows TCP 51055 超时的具体原因仍待 Windows 监听和网络配置检查，不能据此宣称跨设备发现及传输已经恢复。
+
 ## 2026-12-09：1.0.3 设备管理与版本显示
 
 - 设备列表和设置页支持删除设备，确认后撤销本机信任、取消发往该设备的任务，并清空当前浏览状态。设备在本次会话中暂时隐藏，手动刷新或重启后可重新发现在线设备；重新配对后也会重新显示。

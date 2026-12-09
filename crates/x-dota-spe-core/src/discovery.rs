@@ -1,6 +1,6 @@
 use crate::{config::Store, model::*};
 use anyhow::Result;
-use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
+use mdns_sd::{IfKind, ServiceDaemon, ServiceEvent, ServiceInfo};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -14,13 +14,62 @@ pub struct Discovery {
 }
 
 struct Browse {
-    devices: Arc<Mutex<HashMap<String, Device>>>,
+    devices: Arc<Mutex<DiscoveredDevices>>,
     task: tokio::task::JoinHandle<()>,
+}
+
+#[derive(Default)]
+struct DiscoveredDevices {
+    instances: HashMap<String, Device>,
+    devices: HashMap<String, Device>,
+}
+
+impl DiscoveredDevices {
+    fn resolved(&mut self, name: String, device: Device) {
+        let id = device.id.clone();
+        self.devices.insert(id.clone(), device.clone());
+        if let Some(previous) = self.instances.insert(name, device) {
+            if previous.id != id {
+                self.update_addresses(&previous.id);
+            }
+        }
+        self.update_addresses(&id);
+    }
+
+    fn removed(&mut self, name: &str) {
+        if let Some(device) = self.instances.remove(name) {
+            self.update_addresses(&device.id);
+        }
+    }
+
+    fn update_addresses(&mut self, id: &str) {
+        let Some(device) = self.devices.get_mut(id) else {
+            return;
+        };
+        let active: Vec<_> = self
+            .instances
+            .values()
+            .filter(|entry| entry.id == id)
+            .collect();
+        device.online = !active.is_empty();
+        if device.online {
+            device.addresses = active
+                .into_iter()
+                .flat_map(|entry| entry.addresses.clone())
+                .collect();
+            device.addresses.sort();
+            device.addresses.dedup();
+        }
+    }
 }
 
 impl Discovery {
     pub fn start(store: Store, port: Option<u16>) -> Result<Self> {
         let daemon = ServiceDaemon::new()?;
+        // Newer mdns-sd releases enable loopback by default. Never advertise
+        // loopback addresses as endpoints for other computers on the LAN.
+        daemon.disable_interface(IfKind::LoopbackV4)?;
+        daemon.disable_interface(IfKind::LoopbackV6)?;
         let local = store.load()?.identity;
         let mut registration = None;
         if let Some(port) = port {
@@ -63,10 +112,9 @@ impl Discovery {
     fn browse(daemon: &ServiceDaemon, store: Store) -> Result<Browse> {
         let local = store.load()?.identity;
         let events = daemon.browse(SERVICE_TYPE)?;
-        let devices = Arc::new(Mutex::new(HashMap::new()));
+        let devices = Arc::new(Mutex::new(DiscoveredDevices::default()));
         let items = devices.clone();
         let task = tokio::spawn(async move {
-            let mut names: HashMap<String, String> = HashMap::new();
             while let Ok(event) = events.recv_async().await {
                 match event {
                     ServiceEvent::ServiceResolved(info) => {
@@ -84,9 +132,8 @@ impl Discovery {
                             .map(|ip| format!("{ip}:{}", info.get_port()))
                             .collect();
                         addresses.sort();
-                        names.insert(info.get_fullname().into(), id.into());
-                        items.lock().unwrap().insert(
-                            id.into(),
+                        items.lock().unwrap().resolved(
+                            info.get_fullname().into(),
                             Device {
                                 id: id.into(),
                                 name: info
@@ -109,11 +156,9 @@ impl Discovery {
                         );
                     }
                     ServiceEvent::ServiceRemoved(_, name) => {
-                        if let Some(id) = names.remove(&name) {
-                            if let Some(device) = items.lock().unwrap().get_mut(&id) {
-                                device.online = false;
-                            }
-                        }
+                        // An old name can disappear after a conflict rename while
+                        // another live instance still advertises this identity.
+                        items.lock().unwrap().removed(&name);
                     }
                     _ => {}
                 }
@@ -127,11 +172,15 @@ impl Discovery {
             .devices
             .lock()
             .unwrap()
+            .devices
             .values()
             .cloned()
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 impl Drop for Browse {
     fn drop(&mut self) {

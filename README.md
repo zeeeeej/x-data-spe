@@ -50,13 +50,13 @@ JAVA_HOME=/path/to/jdk17/Contents/Home bash scripts/package-macos.sh
 - CLI：`target/release/x-dota-spe`
 - Rust 动态库：`target/release/libx_dota_spe_ffi.dylib`
 - App：`desktopApp/build/compose/binaries/main/app/X-Dota SPE.app`
-- DMG：`desktopApp/build/compose/binaries/main/dmg/X-Dota SPE-1.0.3.dmg`
+- DMG：`desktopApp/build/compose/binaries/main/dmg/X-Dota SPE-1.0.4.dmg`
 
 Gradle 构建会先编译 Rust、运行 UniFFI 生成 Kotlin 绑定，然后把动态库放进 JNA 的 `darwin-aarch64` 资源目录。绑定文件不手工维护。App 包含 Java 运行时。首期打包配置未包含 Developer ID 签名和公证，不是商店发行包。
 
-Rust 工具链锁定为 1.88.0，Kotlin 为 2.2.21，Compose 为 1.8.2，Gradle 为 8.13，UniFFI 为 0.29.4。已保留真实解析生成的 `Cargo.lock`；Cargo 配置优先选择与当前 Rust 兼容的依赖版本。桌面安装包版本为 `1.0.3`，统一由 `gradle.properties` 的 `xDotaAppVersion` 生成界面版本号和打包版本；Rust crate 版本仍为 `0.1.0`。
+Rust 工具链锁定为 1.88.0，Kotlin 为 2.2.21，Compose 为 1.8.2，Gradle 为 8.13，UniFFI 为 0.29.4。已保留真实解析生成的 `Cargo.lock`；Cargo 配置优先选择与当前 Rust 兼容的依赖版本。桌面安装包版本为 `1.0.4`，统一由 `gradle.properties` 的 `xDotaAppVersion` 生成界面版本号和打包版本；Rust crate 版本仍为 `0.1.0`。
 
-若旧 App 正从构建目录运行，可以指定独立输出目录：`bash ./gradlew :desktopApp:createDistributable -PxDotaDistributionDir=compose/binaries/1.0.3`。此时 App 在 `desktopApp/build/compose/binaries/1.0.3/main/app/` 下，避免覆盖运行中的旧 App。需要 DMG 时将任务改为 `:desktopApp:packageDmg`。
+若旧 App 正从构建目录运行，可以指定独立输出目录：`bash ./gradlew :desktopApp:createDistributable -PxDotaDistributionDir=compose/binaries/1.0.4`。此时 App 在 `desktopApp/build/compose/binaries/1.0.4/main/app/` 下，避免覆盖运行中的旧 App。需要 DMG 时将任务改为 `:desktopApp:packageDmg`。
 
 ### Windows x64
 
@@ -70,7 +70,7 @@ Rust 工具链锁定为 1.88.0，Kotlin 为 2.2.21，Compose 为 1.8.2，Gradle 
 
 也可使用 `-JavaHome`、`-MingwBin` 和 `-WixBin` 指定已有工具路径。脚本优先使用项目 `.tools` 内的 Rust 或当前 `PATH` 中的 Cargo，复用本机 Gradle 8.13 或将校验过的 Gradle 下载到 `.tools`。脚本会运行 Rust 和桌面互通测试，再生成包含 Java 运行时与 Rust DLL 的按用户安装的 MSI。直接安装此包无需单独安装 Java、Rust 或 WiX。
 
-- MSI 安装包位于 `desktopApp/build/compose/binaries/main/msi/X-Dota SPE-1.0.3.msi`。
+- MSI 安装包位于 `desktopApp/build/compose/binaries/main/msi/X-Dota SPE-1.0.4.msi`。
 - 独立程序位于 `desktopApp/build/compose/binaries/main/app/X-Dota SPE/X-Dota SPE.exe`。
 - CLI 位于 `target/release/x-dota-spe.exe`。
 
@@ -171,6 +171,8 @@ bash scripts/rust.sh test -p x-dota-spe-core --test integration upload_ -- --ign
 Rust / CLI 测试数据使用 `target/`，Kotlin 原生互通测试使用 `desktopApp/build/`；打包 App 测试的独立配置和临时文件位于 `~/Documents/tmp/x-dota-spe/`。测试结束清理自身夹具，不使用默认身份或用户共享目录。真实 TLS 回环传输、Kotlin 两实例互通、CLI↔打包 App、同机 mDNS 和 4 GiB + 17 字节下载均已通过；两台 Mac 的实际 Wi-Fi 互传、界面操作和系统授权仍需实机验收。
 
 如果找不到设备，请确认双方处于同一局域网、应用已启动、系统允许局域网访问和入站连接。路由器的客户端隔离可能阻断设备互访；mDNS 被过滤但单播可达时可使用手动地址。
+
+1.0.4 升级发现库到 `mdns-sd 0.22.1`，修复旧库在网络变化、多地址环境中可能出现的无限名称重命名，并避免旧广播名称移除时把仍在线的同一设备误标离线。Mac 和 Windows 均需退出旧服务并更新。若手动 IP 连接也超时，还需检查接收端当前 TCP 端口和防火墙；详见 [设备发现排查](docs/DISCOVERY.md)。
 
 ## 结构与后续平台
 
