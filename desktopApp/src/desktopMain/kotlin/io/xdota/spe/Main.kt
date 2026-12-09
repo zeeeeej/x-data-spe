@@ -16,13 +16,16 @@ import java.awt.SystemTray
 
 fun main(args: Array<String>) = application {
     val scope = rememberCoroutineScope()
+    val windows = remember { System.getProperty("os.name").startsWith("Windows", ignoreCase = true) }
     var visible by remember { mutableStateOf(true) }
     var startupError by remember { mutableStateOf<String?>(null) }
     val backend = remember {
         runCatching {
             val index = args.indexOf("--profile")
             val profile = if (index >= 0) args.getOrNull(index + 1).orEmpty() else System.getenv("X_DOTA_SPE_PROFILE").orEmpty()
-            DesktopBackend(profile, System.getenv("X_DOTA_SPE_NAME") ?: "${System.getProperty("user.name")} 的 Mac")
+            val deviceType = if (windows) "Windows 电脑" else "Mac"
+            val name = System.getenv("X_DOTA_SPE_NAME") ?: "${System.getProperty("user.name")} 的 $deviceType"
+            DesktopBackend(profile, name)
         }.onFailure { startupError = it.message ?: it.toString() }.getOrNull()
     }
     val state = remember(backend) { backend?.let { AppState(it, DesktopFilePicker(), scope) } }
@@ -48,7 +51,10 @@ fun main(args: Array<String>) = application {
     })
     Window(onCloseRequest = {
         if (traySupported) visible = false
-        else state?.error = "系统菜单栏不可用。请使用应用菜单中的“退出”停止服务。"
+        else {
+            val tray = if (windows) "系统托盘" else "系统菜单栏"
+            state?.error = "$tray 不可用。请使用应用菜单中的“退出”停止服务。"
+        }
     }, visible = visible, title = "X-Dota SPE", state = rememberWindowState(width = 1180.dp, height = 800.dp)) {
         LaunchedEffect(Unit) { window.minimumSize = java.awt.Dimension(980, 680) }
         MenuBar { Menu("X-Dota SPE") { Item("本机共享与设置", onClick = { state?.settings = true }); Separator(); Item("退出并停止共享", onClick = { quit() }) } }

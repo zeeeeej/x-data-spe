@@ -7,38 +7,71 @@ plugins {
     id("org.jetbrains.compose")
 }
 
-val rustLibrary = rootProject.layout.projectDirectory.file("target/release/libx_dota_spe_ffi.dylib")
+val isWindows = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+if (isWindows) {
+    require(System.getProperty("os.arch") in setOf("amd64", "x86_64")) {
+        "The Windows desktop app must be built with an x64 JDK."
+    }
+}
+
+val rustRelease = rootProject.layout.projectDirectory.dir("target/release")
+val rustLibrary = rustRelease.file(if (isWindows) "x_dota_spe_ffi.dll" else "libx_dota_spe_ffi.dylib")
+val executableSuffix = if (isWindows) ".exe" else ""
+val cli = rustRelease.file("x-dota-spe$executableSuffix")
+val bindgen = rustRelease.file("x-dota-spe-bindgen$executableSuffix")
+val jnaResourcePrefix = if (isWindows) "win32-x86-64" else "darwin-aarch64"
 val generatedBindings = layout.buildDirectory.dir("generated/uniffi")
 val nativeResources = layout.buildDirectory.dir("generated/native")
 
+val localCargoHome = rootDir.resolve(".tools/cargo")
+val localCargo = localCargoHome.resolve("bin/cargo$executableSuffix")
+val useLocalCargo = !isWindows || localCargo.isFile
+val pathVariable = System.getenv().keys.firstOrNull { it.equals("PATH", ignoreCase = isWindows) } ?: "PATH"
+val rustEnvironment = if (useLocalCargo) {
+    mapOf(
+        "CARGO_HOME" to localCargoHome.absolutePath,
+        "RUSTUP_HOME" to rootDir.resolve(".tools/rustup").absolutePath,
+        pathVariable to listOfNotNull(localCargo.parent, System.getenv(pathVariable)).joinToString(File.pathSeparator),
+    )
+} else {
+    emptyMap()
+}
+
 val buildRust by tasks.registering(Exec::class) {
     workingDir(rootDir)
-    commandLine("bash", "scripts/rust.sh", "build", "--release", "--workspace")
-    inputs.files(fileTree(rootDir.resolve("crates")), rootDir.resolve("Cargo.toml"), rootDir.resolve("Cargo.lock"))
-    outputs.file(rustLibrary)
-    outputs.file(rootDir.resolve("target/release/x-dota-spe"))
-    outputs.file(rootDir.resolve("target/release/x-dota-spe-bindgen"))
+    if (isWindows) {
+        environment(rustEnvironment)
+        commandLine(if (useLocalCargo) localCargo.absolutePath else "cargo.exe", "build", "--locked", "--release", "--workspace")
+    } else {
+        commandLine("bash", "scripts/rust.sh", "build", "--release", "--workspace")
+        inputs.file(rootDir.resolve("scripts/rust.sh"))
+    }
+    inputs.files(
+        fileTree(rootDir.resolve("crates")),
+        rootDir.resolve("Cargo.toml"),
+        rootDir.resolve("Cargo.lock"),
+        rootDir.resolve("rust-toolchain.toml"),
+        rootDir.resolve(".cargo/config.toml"),
+    )
+    outputs.files(rustLibrary, cli, bindgen)
 }
 
 val generateBindings by tasks.registering(Exec::class) {
     dependsOn(buildRust)
     workingDir(rootDir)
     doFirst { generatedBindings.get().asFile.mkdirs() }
-    environment("CARGO_HOME", rootDir.resolve(".tools/cargo").absolutePath)
-    environment("RUSTUP_HOME", rootDir.resolve(".tools/rustup").absolutePath)
-    environment("PATH", "${rootDir.resolve(".tools/cargo/bin").absolutePath}:${System.getenv("PATH")}")
-    commandLine("target/release/x-dota-spe-bindgen", "generate", "--no-format", "--library", rustLibrary.asFile.absolutePath,
+    environment(rustEnvironment)
+    commandLine(bindgen.asFile.absolutePath, "generate", "--no-format", "--library", rustLibrary.asFile.absolutePath,
         "--language", "kotlin", "--config", "crates/x-dota-spe-ffi/uniffi.toml", "--out-dir", generatedBindings.get().asFile.absolutePath)
-    inputs.file(rustLibrary)
+    inputs.files(rustLibrary, bindgen)
     inputs.file(rootDir.resolve("crates/x-dota-spe-ffi/uniffi.toml"))
-    inputs.file(rootDir.resolve("scripts/rust.sh"))
     outputs.dir(generatedBindings)
 }
 
-val copyNative by tasks.registering(Copy::class) {
+val copyNative by tasks.registering(Sync::class) {
     dependsOn(buildRust)
-    from(rustLibrary)
-    into(nativeResources.map { it.dir("darwin-aarch64") })
+    into(nativeResources)
+    into(jnaResourcePrefix) { from(rustLibrary) }
 }
 
 kotlin {
@@ -72,7 +105,7 @@ kotlin {
 tasks.matching { it.name == "compileKotlinDesktop" }.configureEach { dependsOn(generateBindings) }
 tasks.matching { it.name == "desktopProcessResources" }.configureEach { dependsOn(copyNative) }
 tasks.withType<Test>().configureEach {
-    systemProperty("x.dota.spe.cli", rootDir.resolve("target/release/x-dota-spe").absolutePath)
+    systemProperty("x.dota.spe.cli", cli.asFile.absolutePath)
     systemProperty("x.dota.spe.testRoot", layout.buildDirectory.dir("native-test-data").get().asFile.absolutePath)
     val nativeTemp = layout.buildDirectory.dir("jna-tmp").get().asFile
     systemProperty("jna.tmpdir", nativeTemp.absolutePath)
@@ -83,13 +116,19 @@ compose.desktop {
     application {
         mainClass = "io.xdota.spe.MainKt"
         nativeDistributions {
-            targetFormats(TargetFormat.Dmg)
+            targetFormats(if (isWindows) TargetFormat.Msi else TargetFormat.Dmg)
             packageName = "X-Dota SPE"
             // macOS installers require a strictly positive major version.
             packageVersion = "1.0.0"
             description = "X-Dota local network file transfer"
             vendor = "xpl"
             modules("java.net.http", "jdk.unsupported")
+            windows {
+                perUserInstall = true
+                menu = true
+                menuGroup = "X-Dota SPE"
+                upgradeUuid = "ed18d656-eebe-4bab-9e04-f6ea75ef3a0a"
+            }
             macOS {
                 bundleID = "io.xdota.spe"
                 infoPlist {

@@ -49,7 +49,18 @@ pub fn default_profile() -> PathBuf {
         PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
             .join("Library/Application Support/x-dota-spe/default")
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("USERPROFILE")
+                    .map(|home| PathBuf::from(home).join("AppData/Roaming"))
+            })
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("x-dota-spe/default")
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         PathBuf::from(
             std::env::var_os("APPDATA")

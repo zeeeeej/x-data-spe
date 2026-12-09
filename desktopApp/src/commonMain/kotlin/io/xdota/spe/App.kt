@@ -197,7 +197,7 @@ private fun Settings(state: AppState, modifier: Modifier) {
                     TextButton(onClick = { state.action { state.backend.unpair(peer.identity.id) } }) { Text("解除配对") }
                 }
             }
-            item { Text("关闭窗口后继续在菜单栏运行。通过菜单中的“退出”停止共享和传输。", color = Muted, fontSize = 12.sp) }
+            item { Text("关闭窗口后继续在系统托盘或菜单栏运行。通过菜单中的“退出”停止共享和传输。", color = Muted, fontSize = 12.sp) }
         }
     }
 }

@@ -8,6 +8,12 @@ use std::{
 };
 use x_dota_spe_core::{client, default_profile, model::TransferRequest, Engine};
 
+const DEFAULT_DEVICE_NAME: &str = if cfg!(windows) {
+    "X-Dota Windows"
+} else {
+    "X-Dota Mac"
+};
+
 #[derive(Parser)]
 #[command(
     name = "x-dota-spe",
@@ -17,7 +23,7 @@ use x_dota_spe_core::{client, default_profile, model::TransferRequest, Engine};
 struct Cli {
     #[arg(long, global = true)]
     profile: Option<PathBuf>,
-    #[arg(long, global = true, default_value = "X-Dota Mac")]
+    #[arg(long, global = true, default_value = DEFAULT_DEVICE_NAME)]
     device_name: String,
     #[arg(long, global = true)]
     json: bool,

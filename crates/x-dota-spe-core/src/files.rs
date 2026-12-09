@@ -1,13 +1,25 @@
-use crate::{model::FileEntry, path_guard};
-use anyhow::{bail, Context, Result};
+use crate::model::FileEntry;
+use anyhow::Result;
+#[cfg(unix)]
 use cap_std::fs::Dir;
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
+use std::path::Path;
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
-    path::Path,
-    time::UNIX_EPOCH,
 };
+#[cfg(unix)]
+use {
+    crate::path_guard,
+    anyhow::{bail, Context},
+    std::time::UNIX_EPOCH,
+};
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::{list, open_file, Incoming};
 
 /// Every directory component is opened with O_NOFOLLOW, relative to the previous
 /// directory FD. Neither a symlink nor a concurrent rename can escape the root.
@@ -29,62 +41,43 @@ fn open_at(parent: &File, name: &str, flags: i32, mode: u32) -> Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
+#[cfg(unix)]
 fn open_root(root: &Path) -> Result<File> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        Ok(std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(root)?)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = root;
-        bail!("this release supports macOS filesystem access only")
-    }
+    use std::os::unix::fs::OpenOptionsExt;
+    Ok(std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(root)?)
 }
 
+#[cfg(unix)]
 pub fn directory(root: &Path, path: &str) -> Result<File> {
     let parts = path_guard::components(path).map_err(anyhow::Error::msg)?;
     let mut current = open_root(root)?;
     for part in parts {
-        #[cfg(unix)]
-        {
-            current = open_at(&current, part, libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = part;
-            bail!("unsupported filesystem backend");
-        }
+        current = open_at(&current, part, libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
     }
     Ok(current)
 }
 
+#[cfg(unix)]
 fn parent(root: &Path, path: &str) -> Result<(File, String)> {
     let mut parts = path_guard::components(path).map_err(anyhow::Error::msg)?;
     let name = parts.pop().context("a file name is required")?.to_owned();
     Ok((directory(root, &parts.join("/"))?, name))
 }
 
+#[cfg(unix)]
 pub fn open_file(root: &Path, path: &str) -> Result<File> {
     let (parent, name) = parent(root, path)?;
-    #[cfg(unix)]
-    {
-        let file = open_at(&parent, &name, libc::O_RDONLY | libc::O_NONBLOCK, 0)?;
-        if !file.metadata()?.is_file() {
-            bail!("only regular files can be transferred");
-        }
-        Ok(file)
+    let file = open_at(&parent, &name, libc::O_RDONLY | libc::O_NONBLOCK, 0)?;
+    if !file.metadata()?.is_file() {
+        bail!("only regular files can be transferred");
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (parent, name);
-        bail!("unsupported filesystem backend")
-    }
+    Ok(file)
 }
 
+#[cfg(unix)]
 pub fn list(root: &Path, path: &str) -> Result<Vec<FileEntry>> {
     let directory = Dir::from_std_file(directory(root, path)?);
     let mut entries = Vec::new();
@@ -118,12 +111,16 @@ pub fn list(root: &Path, path: &str) -> Result<Vec<FileEntry>> {
                 .unwrap_or(0),
         });
     }
+    sort_entries(&mut entries);
+    Ok(entries)
+}
+
+fn sort_entries(entries: &mut [FileEntry]) {
     entries.sort_by(|a, b| {
         b.is_directory
             .cmp(&a.is_directory)
             .then_with(|| a.name.cmp(&b.name))
     });
-    Ok(entries)
 }
 
 pub fn digest(file: &mut File) -> Result<(u64, String)> {
@@ -143,6 +140,7 @@ pub fn digest(file: &mut File) -> Result<(u64, String)> {
     Ok((length, hex::encode(hash.finalize())))
 }
 
+#[cfg(unix)]
 pub struct Incoming {
     parent: Dir,
     temp: String,
@@ -150,6 +148,7 @@ pub struct Incoming {
     pub file: Option<File>,
 }
 
+#[cfg(unix)]
 impl Incoming {
     pub fn create(root: &Path, path: &str) -> Result<Self> {
         let (parent, name) = parent(root, path)?;
@@ -158,17 +157,12 @@ impl Incoming {
         if dir.symlink_metadata(&name).is_ok() {
             bail!("destination already exists; choose a different name");
         }
-        #[cfg(unix)]
         let file = open_at(
             &parent,
             &temp,
             libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
             0o600,
         )?;
-        #[cfg(not(unix))]
-        let file = {
-            bail!("unsupported filesystem backend");
-        };
         Ok(Self {
             parent: dir,
             temp,
@@ -188,6 +182,7 @@ impl Incoming {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Incoming {
     fn drop(&mut self) {
         self.file.take();
@@ -206,7 +201,7 @@ mod tests {
         let base =
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-data");
         std::fs::create_dir_all(&base).unwrap();
-        tempfile::tempdir_in(base).unwrap()
+        tempfile::tempdir_in(base.canonicalize().unwrap()).unwrap()
     }
 
     #[test]
@@ -220,6 +215,60 @@ mod tests {
         }
         assert_eq!(std::fs::read(dir.path().join("中文.txt")).unwrap(), b"keep");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_lists_and_publishes_unicode_files() {
+        let root = fixture();
+        std::fs::create_dir(root.path().join("资料")).unwrap();
+        let mut incoming = Incoming::create(root.path(), "资料/中文.txt").unwrap();
+        incoming.file.as_mut().unwrap().write_all(b"hello").unwrap();
+        assert!(list(root.path(), "资料").unwrap().is_empty());
+        incoming.commit().unwrap();
+
+        let entries = list(root.path(), "资料").unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "资料/中文.txt");
+        assert_eq!(entries[0].size, 5);
+        let mut file = open_file(root.path(), &entries[0].path).unwrap();
+        assert_eq!(digest(&mut file).unwrap().0, 5);
+        assert!(Incoming::create(root.path(), "资料/中文.Txt").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_rejects_ambiguous_names_and_junctions() {
+        let root = fixture();
+        let outside = fixture();
+        let link = root.path().join("escape");
+        let status = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command",
+                "$ErrorActionPreference = 'Stop'; New-Item -ItemType Junction -Path $env:X_DOTA_TEST_LINK -Target $env:X_DOTA_TEST_TARGET | Out-Null"])
+            .env("X_DOTA_TEST_LINK", &link)
+            .env("X_DOTA_TEST_TARGET", outside.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::write(outside.path().join("secret"), b"private").unwrap();
+        assert!(open_file(root.path(), "escape/secret").is_err());
+        assert!(Incoming::create(root.path(), "escape/upload").is_err());
+        assert!(list(root.path(), "").unwrap().is_empty());
+        assert!(list(&link, "").is_err());
+        std::fs::remove_dir(link).unwrap();
+
+        for name in [
+            "file.txt:stream",
+            "nul.txt",
+            "COM¹.log",
+            "bad. ",
+            ".X-DOTA-SPE-hidden",
+        ] {
+            assert!(
+                Incoming::create(root.path(), name).is_err(),
+                "accepted {name:?}"
+            );
+        }
     }
 
     #[cfg(unix)]

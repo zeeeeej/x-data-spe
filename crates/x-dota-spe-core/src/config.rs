@@ -103,10 +103,12 @@ impl Store {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
+        let mut file = options.open(&temp)?;
         let result = (|| -> Result<()> {
-            let mut file = options.open(&temp)?;
             file.write_all(&serde_json::to_vec_pretty(config)?)?;
             file.sync_all()?;
+            // Release the Windows file handle before replacing the config.
+            drop(file);
             fs::rename(&temp, self.directory.join("config.json"))?;
             Ok(())
         })();

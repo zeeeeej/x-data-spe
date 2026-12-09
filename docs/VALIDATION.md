@@ -1,4 +1,4 @@
-# 验证记录
+# macOS 验证记录
 
 验证日期：2026-12-08。环境为 macOS arm64、项目本地 Rust 1.88.0、JDK 17、Gradle 8.13。之前阻塞构建的网络和本地 socket 限制已解除，以下结果均来自实际编译和执行。
 
@@ -60,4 +60,16 @@ hdiutil verify 'desktopApp/build/compose/binaries/main/dmg/X-Dota SPE-1.0.0.dmg'
 - 断网、接收端磁盘耗尽、系统文件权限拒绝，以及传输中的取消和重试交互。
 - 分发签名、公证及从另一台 Mac 下载 DMG 后的安装体验。
 
-Windows、Android 和 BLE 尚未实现或验收。
+Android 和 BLE 尚未实现或验收。
+
+# Windows 验证记录
+
+2026-12-09 在 Windows x64 上使用 Rust 1.88.0 GNU、MSYS2 MinGW64、JDK 17、Gradle 8.13 和 WiX Toolset 3.14 完成构建。
+
+- Rust 常规测试 10 项通过，覆盖中文路径、拒绝 junction、同名保护、失败后临时文件清理和 TLS 双向传输。需手动运行的 4 GiB 大文件测试已跳过。
+- Gradle `desktopTest` 4 项通过，覆盖共享界面状态和真实的 Kotlin、JNA、Rust、CLI 配对及双向传输。
+- `createDistributable` 生成独立程序，`packageMsi` 生成按用户安装的 `desktopApp/build/compose/binaries/main/msi/X-Dota SPE-1.0.0.msi`，大小约 66 MiB，签名状态为未签名。
+- `msiexec /a` 成功将最终 MSI 解包到项目测试目录。针对包内 `X-Dota SPE.exe` 的启动检查通过，主窗口可响应，CLI 通过回环地址读取到一致的 Windows 设备身份。检查使用打包的运行时和隔离配置。
+- 用户确认 Windows 与另一台 Mac 在实际局域网内可以传输文件。测试使用手动 IP:端口连接，Windows 在专用 WLAN 上为该 Mac 配置了限定来源地址、程序和当前服务端口的入站规则。
+
+Windows 服务端口在启动时由系统分配。重启后，使用界面显示的当前端口，并同步更新限定端口的防火墙规则。跨设备 mDNS 自动发现待单独验收。

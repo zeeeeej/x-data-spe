@@ -1,7 +1,7 @@
 # X-Dota SPE
 
 局域网文件传输：Rust 核心与 CLI，Kotlin Multiplatform / Compose 桌面界面。
-首期目标为 **macOS Apple Silicon**。Windows、Android 和 BLE 尚未交付。
+桌面端支持 **macOS Apple Silicon** 和 **Windows x64**。Android 和 BLE 尚未交付。
 
 已生成 macOS arm64 CLI、动态库、独立 App 和 DMG，并通过真实 Kotlin/Rust 互通、打包 App 启动、同机 mDNS 发现及上传下载验证。具体结果及两台实机待验收项目见 [验证记录](docs/VALIDATION.md)。
 
@@ -12,12 +12,14 @@
 - 共享目录默认只读；可逐项允许上传。没有默认共享目录。
 - 浏览共享目录及子目录，多选普通文件上传、下载；最多两个本地主动传输任务并发。
 - 进度、速度、取消、失败重试；SHA-256 校验成功后才发布接收文件。同名文件拒绝覆盖。
-- 关闭窗口后继续在菜单栏运行；从应用菜单或菜单栏明确退出才停止。
+- 关闭窗口后继续在 macOS 菜单栏或 Windows 系统托盘运行；从应用菜单或托盘菜单明确退出才停止。
 - 不包含目录递归传输、续传、远程删除、开机启动、云服务或账号。
 
 “Wi-Fi”使用已有 IPv4 局域网，也兼容同一局域网内的有线设备。双方必须运行本应用或 CLI 服务；不会扫描任意设备的文件系统。首期自动发现连接不支持仅 IPv6 的网络。
 
 ## 构建与运行
+
+### macOS Apple Silicon
 
 需要 macOS arm64、Xcode Command Line Tools、JDK 17、Python 3，以及可访问 Rust / Maven / Gradle 下载服务的网络。
 下载的依赖和工具链安装在项目 `.tools/` 下，不修改全局 Rust 或 shell 配置。Gradle 可复用本机已有的 8.13 安装和只读依赖缓存，新下载和锁文件仍写入项目。
@@ -52,6 +54,30 @@ JAVA_HOME=/path/to/jdk17/Contents/Home bash scripts/package-macos.sh
 Gradle 构建会先编译 Rust、运行 UniFFI 生成 Kotlin 绑定，然后把动态库放进 JNA 的 `darwin-aarch64` 资源目录。绑定文件不手工维护。App 包含 Java 运行时。首期打包配置未包含 Developer ID 签名和公证，不是商店发行包。
 
 Rust 工具链锁定为 1.88.0，Kotlin 为 2.2.21，Compose 为 1.8.2，Gradle 为 8.13，UniFFI 为 0.29.4。已保留真实解析生成的 `Cargo.lock`；Cargo 配置优先选择与当前 Rust 兼容的依赖版本。macOS 安装包版本为 `1.0.0`，满足打包器对主版本大于零的要求；Rust crate 版本仍为 `0.1.0`。
+
+### Windows x64
+
+本次构建使用 Windows x64（Windows 10 或更新版本）、x64 JDK 17（含 `jpackage`）、WiX Toolset 3 和 Rust 1.88.0（`x86_64-pc-windows-gnu`）。将 MSYS2 MinGW64 和 WiX 的 `bin` 目录加入 `PATH`。
+
+配置 `JAVA_HOME` 和 `PATH` 后，在项目根目录打开 x64 PowerShell，运行下面的命令。
+
+```powershell
+.\scripts\build-windows.ps1
+```
+
+也可使用 `-JavaHome`、`-MingwBin` 和 `-WixBin` 指定已有工具路径。脚本优先使用项目 `.tools` 内的 Rust 或当前 `PATH` 中的 Cargo，复用本机 Gradle 8.13 或将校验过的 Gradle 下载到 `.tools`。脚本会运行 Rust 和桌面互通测试，再生成包含 Java 运行时与 Rust DLL 的按用户安装的 MSI。直接安装此包无需单独安装 Java、Rust 或 WiX。
+
+- MSI 安装包位于 `desktopApp/build/compose/binaries/main/msi/X-Dota SPE-1.0.0.msi`。
+- 独立程序位于 `desktopApp/build/compose/binaries/main/app/X-Dota SPE/X-Dota SPE.exe`。
+- CLI 位于 `target/release/x-dota-spe.exe`。
+
+用下面的命令验证打包程序的窗口和本地服务。
+
+```powershell
+.\tests\windows_package_smoke.ps1
+```
+
+使用 `-Launcher` 可验证从 MSI 安装或提取出的程序。测试使用隔离的配置，结束后关闭测试进程。
 
 ## CLI 双设备示例
 
@@ -112,7 +138,7 @@ x-dota-spe unpair <B-id>
 
 新目录默认只读。App 的单文件下载保存对话框允许选择新文件名；上传保留源文件名。同名上传失败时，可使用 CLI 的 `--as` 指定新名称。
 
-默认配置：`~/Library/Application Support/x-dota-spe/default`。使用 `X_DOTA_SPE_PROFILE` 和 `X_DOTA_SPE_NAME` 可给 App 指定独立身份，适合同机测试。配置目录权限为 `0700`，包含私钥的配置文件为 `0600`；请勿复制该配置给另一台设备或把它加入版本库。
+默认配置在 macOS 为 `~/Library/Application Support/x-dota-spe/default`，在 Windows 为 `%APPDATA%\x-dota-spe\default`。使用 `X_DOTA_SPE_PROFILE` 和 `X_DOTA_SPE_NAME` 可给 App 指定独立身份，适合同机测试。macOS 的配置目录权限为 `0700`，包含私钥的配置文件为 `0600`；Windows 配置继承用户配置目录的访问权限。请勿复制该配置给另一台设备或把它加入版本库。
 
 ## 验证
 
@@ -135,4 +161,4 @@ Rust / CLI 测试数据使用 `target/`，Kotlin 原生互通测试使用 `deskt
 
 `crates/` 包含 Rust 核心、CLI 和 UniFFI；`desktopApp/` 的 `commonMain` 包含共享界面、数据模型及 `TransferBackend`，`desktopMain` 包含 UniFFI 与系统文件选择器适配。
 
-网络协议详见 [协议说明](docs/PROTOCOL.md)。Windows 后续需文件句柄后端、原生库加载和本机打包；Android 后续需 NSD、SAF 授权 URI / 文件描述符适配及生命周期管理，不能把手机文件假设为桌面绝对路径。BLE 后续接入独立发现和传输适配，本期没有 BLE 实现。
+网络协议详见 [协议说明](docs/PROTOCOL.md)。Android 后续需 NSD、SAF 授权 URI / 文件描述符适配及生命周期管理，不能把手机文件假设为桌面绝对路径。BLE 后续接入独立发现和传输适配，本期没有 BLE 实现。
